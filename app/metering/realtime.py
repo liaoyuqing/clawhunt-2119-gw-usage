@@ -34,6 +34,11 @@ def business_date(occurred_at: datetime) -> str:
 
 
 def counters_key(feature_code: str, occurred_at: datetime) -> str:
+    """拼实时键；feature_code 为空或含冒号都会让 gw:usage:{feature}:{yyyymmdd} 分段歧义，直接拒绝。"""
+    if not feature_code:
+        raise ValueError("feature_code 不能为空")
+    if ":" in feature_code:
+        raise ValueError("feature_code 不能包含冒号，否则键分段会歧义")
     return f"{KEY_PREFIX}:{feature_code}:{business_date(occurred_at)}"
 
 

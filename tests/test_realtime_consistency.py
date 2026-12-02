@@ -226,3 +226,14 @@ def test_usage_key_ttl_is_forty_days(redis_client, clean_redis):
 def test_counter_fields_are_exactly_tokens_and_calls():
     """实时键对外承诺的字段恰好是工单要求的 tokens 与 calls，没有多塞。"""
     assert set(FIELDS) == {"tokens", "calls"}
+
+
+def test_counters_key_rejects_colon():
+    """键拼接防歧义：feature_code 含冒号或为空都必须报错，不能拼出 gw:usage:a:b:20260310 这种多段键。"""
+    moment = datetime(2026, 3, 10, 9, 0, tzinfo=SHANGHAI)
+    with pytest.raises(ValueError):
+        counters_key("bad:feature", moment)
+    with pytest.raises(ValueError):
+        counters_key("", moment)
+    # 正常 feature_code 仍可正常拼键
+    assert counters_key("ok_feature", moment) == "gw:usage:ok_feature:20260310"
