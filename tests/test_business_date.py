@@ -94,7 +94,35 @@ def test_previous_business_date_at_one_am():
 
 
 @pytest.mark.unit
-def test_previous_business_date_accepts_naive_as_utc():
-    """定时任务里常见 naive 的 UTC 时间，按 UTC 解释后换算，不抛错也不按本地时区猜。"""
-    naive = datetime(2026, 3, 10, 17, 0, 0)
-    assert previous_business_date(naive) == date(2026, 3, 10)
+def test_previous_business_date_rejects_naive_datetime():
+    """与计数侧同一把尺子：naive 时间直接拒绝，绝不默认按 UTC 猜业务日期。"""
+    with pytest.raises(ValueError):
+        previous_business_date(datetime(2026, 3, 10, 17, 0, 0))
+
+
+@pytest.mark.unit
+def test_log_paging_keeps_same_sql_window_every_batch():
+    """按主键分页只是分批取数：业务日窗口条件每批都在 SQL 里，换批不换窗口。
+
+    用 SQLite 上的同名表结构验证语句形状（不依赖 PostgreSQL），确认：
+    ①每批 WHERE 都含 occurred_at >= start 与 < end 两个边界；②翻页只追加主键条件。
+    """
+    from datetime import date as _date
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.models.gw_call_log import GwCallLog
+    from app.jobs.daily_rollup import _log_query
+
+    day = _date(2026, 3, 10)
+    first_sql = str(_log_query(day, None, 100).compile(dialect=postgresql.dialect()))
+    next_sql = str(
+        _log_query(day, __import__("uuid").uuid4(), 100).compile(dialect=postgresql.dialect())
+    )
+    for sql in (first_sql, next_sql):
+        assert "occurred_at >=" in sql and "occurred_at <" in sql
+        assert "deleted_at IS NULL" in sql
+        assert "LIMIT" in sql
+    assert "id >" not in first_sql
+    assert "id >" in next_sql
+    assert GwCallLog.__tablename__ == "gw_call_logs"

@@ -29,10 +29,15 @@ def business_day_bounds_utc(day: date) -> tuple[datetime, datetime]:
 
 
 def previous_business_date(now: datetime | None = None) -> date:
-    """01:00 跑任务时，要重算的是「上海时间的昨天」。"""
+    """01:00 跑任务时，要重算的是「上海时间的昨天」。
+
+    日期划分只认 Asia/Shanghai 一个来源，因此这里**拒绝 naive 时间**：不带时区的时间
+    无法判断它是哪个时区的墙上时间，若默认当成 UTC 就会在 00:00–08:00（上海）这段把
+    日期算错一天。调用方要么不传（内部用 tz-aware 的当前时刻），要么传显式带时区的值。
+    """
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        raise ValueError("now 必须带时区（tz-aware），否则无法按 Asia/Shanghai 划分业务日期")
     return (moment.astimezone(BUSINESS_TZ) - timedelta(days=1)).date()
 
 
@@ -95,10 +100,20 @@ class PriceBook:
         return price
 
 
-def _log_query(usage_date: date):
+LOG_BATCH_SIZE = 2000
+
+
+def _log_query(usage_date: date, after_id=None, limit: int | None = None):
+    """取某个业务日区间内的调用流水，按主键升序分页。
+
+    关键点：业务日边界（Asia/Shanghai 的 00:00，换算成 UTC 的 16:00Z）**始终写在 SQL 的
+    WHERE 里**，每取一批都重新带上，不做「先把整表读进内存再过滤」这种事——窗口外的流水
+    一条都不会进入内存，也不会被算进这一天。
+    """
     start_utc, end_utc = business_day_bounds_utc(usage_date)
-    return (
+    stmt = (
         select(
+            GwCallLog.id,
             GwCallLog.org_id,
             GwCallLog.feature_code,
             GwCallLog.model_id,
@@ -112,8 +127,13 @@ def _log_query(usage_date: date):
             GwCallLog.occurred_at < end_utc,
             GwCallLog.deleted_at.is_(None),
         )
-        .execution_options(yield_per=2000)
+        .order_by(GwCallLog.id)
     )
+    if after_id is not None:
+        stmt = stmt.where(GwCallLog.id > after_id)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return stmt
 
 
 def collect_totals(session: Session, usage_date: date) -> dict[Dimension, DimensionTotals]:
@@ -126,28 +146,34 @@ def collect_totals(session: Session, usage_date: date) -> dict[Dimension, Dimens
     totals: dict[Dimension, DimensionTotals] = {}
     prices = PriceBook(session)
 
-    for row in session.execute(_log_query(usage_date)):
-        dim = Dimension(
-            org_id=row.org_id,
-            feature_code=row.feature_code,
-            model_id=row.model_id,
-        )
-        bucket = totals.get(dim)
-        if bucket is None:
-            bucket = DimensionTotals()
-            totals[dim] = bucket
-        bucket.calls += 1
-        if row.status == SUCCESS_STATUS:
-            bucket.success_calls += 1
-        if row.usage_estimated:
-            bucket.estimated_calls += 1
-        prompt_tokens = int(row.prompt_tokens)
-        completion_tokens = int(row.completion_tokens)
-        bucket.prompt_tokens += prompt_tokens
-        bucket.completion_tokens += completion_tokens
-        bucket.cost_fen += cost_fen_for_tokens(
-            prompt_tokens, completion_tokens, prices.get(row.model_id)
-        )
+    after_id = None
+    while True:
+        rows = session.execute(_log_query(usage_date, after_id, LOG_BATCH_SIZE)).all()
+        if not rows:
+            break
+        for row in rows:
+            after_id = row.id
+            dim = Dimension(
+                org_id=row.org_id,
+                feature_code=row.feature_code,
+                model_id=row.model_id,
+            )
+            bucket = totals.get(dim)
+            if bucket is None:
+                bucket = DimensionTotals()
+                totals[dim] = bucket
+            bucket.calls += 1
+            if row.status == SUCCESS_STATUS:
+                bucket.success_calls += 1
+            if row.usage_estimated:
+                bucket.estimated_calls += 1
+            prompt_tokens = int(row.prompt_tokens)
+            completion_tokens = int(row.completion_tokens)
+            bucket.prompt_tokens += prompt_tokens
+            bucket.completion_tokens += completion_tokens
+            bucket.cost_fen += cost_fen_for_tokens(
+                prompt_tokens, completion_tokens, prices.get(row.model_id)
+            )
 
     return totals
 

@@ -1,8 +1,8 @@
 # 全量测试
 # command: python -m pytest tests -p no:cacheprovider -p no:asyncio -q
-# generated_at_utc: 2026-12-02T15:20:32+00:00
+# generated_at_utc: 2026-12-02T16:09:26+00:00
 
-.................................................                        [100%]
-49 passed in 34.22s
+..................................................                       [100%]
+50 passed in 29.95s
 
 EXIT=0

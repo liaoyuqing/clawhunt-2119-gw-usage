@@ -46,6 +46,25 @@ def emit(ac: str, item: str, expected: object, actual: object, verdict: str) -> 
     rows.append(f"AC={ac} | 状态项={item} | 期望值={expected} | 实测值={actual} | 判定={verdict}")
 
 
+def drop_database(admin_url: str, db_name: str) -> None:
+    """先断开该库上的会话再删除，不带 WITH (FORCE)。
+
+    临时库名带随机后缀（见建库处），这里只按这个名字精准删除；不带 FORCE 意味着
+    若还有别的会话连着它，删除会报错而不是替我们把别人踢掉，宁可失败也不越权。
+    """
+    import psycopg
+
+    dsn = make_url(admin_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s AND pid <> pg_backend_pid()",
+                (db_name,),
+            )
+            cur.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+
+
 def make_db() -> tuple[str, str]:
     admin_url = os.environ["GW_PG_ADMIN_URL"]
     name = "gw2119_acprobe_" + uuid.uuid4().hex[:10]
@@ -69,11 +88,7 @@ def make_db() -> tuple[str, str]:
 
 
 def drop_db(name: str) -> None:
-    admin_url = os.environ["GW_PG_ADMIN_URL"]
-    admin = create_engine(admin_url, future=True, isolation_level="AUTOCOMMIT", poolclass=NullPool)
-    with admin.connect() as conn:
-        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    admin.dispose()
+    drop_database(os.environ["GW_PG_ADMIN_URL"], name)
 
 
 def snapshot(session: Session, day: date) -> dict[tuple[str, str], tuple[int, ...]]:

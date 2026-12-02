@@ -6,7 +6,7 @@
 2. **日汇总表** `gw_usage_daily`：按「日期 × 组织 × 功能 × 模型」唯一，每日 01:00 从 `gw_call_logs` 重算前一日并 upsert。
 3. **成本整数计算**：按 `gw_models` 的「分 / 百万 token」单价，全程整数运算，合计后向上取整到分，不经过任何模型或外部服务。
 
-日期一律按 `Asia/Shanghai` 划分，代码走 `zoneinfo` 换算，不硬编码 `+8`。
+日期一律按 `Asia/Shanghai` 划分，代码走 `zoneinfo` 换算，不硬编码 `+8`。日期划分只有一个来源：所有时间入参都要求带时区（tz-aware），naive 时间在两处入口（实时计数、日汇总的「昨天」）都直接拒绝，绝不默认按 UTC 或本地时区猜，避免 00:00–08:00 这段算错一天。
 
 ## 技术栈
 
@@ -129,7 +129,7 @@ python -m app.cli schedule-note       # 打印建议的 cron 配置
 任务逻辑（`app/jobs/daily_rollup.py`）：
 
 1. 把业务日期换算成 UTC 左闭右开区间 `[前一日 16:00Z, 当日 16:00Z)`，只取该区间内未软删的流水。
-2. 单遍流式扫描，按 `(org_id, feature_code, model_id)` 累加 calls / success_calls / tokens / estimated_calls。
+2. 按主键分页取流水（每批 `LOG_BATCH_SIZE` 条），按 `(org_id, feature_code, model_id)` 累加 calls / success_calls / tokens / estimated_calls；分页只是分批取数，业务日窗口条件每一批都写在 SQL 里，窗口外的流水一条也不会进入内存。
 3. 每条流水用 `cost_fen_for_tokens` 算成本后累加；单价按 model_id 懒加载并缓存，缺单价直接失败。
 4. `INSERT ... ON CONFLICT (uq_gw_usage_daily_dim) DO UPDATE` 只**赋值**不累加，因此重跑结果不变。
 5. 重跑时把本日已不在结果集里的粒度删掉，修正过流水后不留幽灵行。
@@ -151,15 +151,18 @@ python scripts/ac_probe.py   # 四条验收的机器可读状态表，写 docs/c
 
 | 命令 | 预期 | 实测日志 |
 | --- | --- | --- |
-| `python -m pytest tests -q -m unit` | `30 passed, 18 deselected` | `docs/checks/unit.log` |
-| `python -m pytest tests -q -m integration` | `6 passed, 42 deselected` | `docs/checks/integration.log` |
-| `python -m pytest tests -q` | `48 passed` | `docs/checks/full.log` |
+| `python -m pytest tests -q -m unit` | `31 passed, 19 deselected` | `docs/checks/unit.log` |
+| `python -m pytest tests -q -m integration` | `6 passed, 43 deselected` | `docs/checks/integration.log` |
+| `python -m pytest tests -q` | `50 passed` | `docs/checks/full.log` |
 | `python -m pytest tests -q -m unit tests/test_negative_control.py` | `7 passed` | `docs/checks/negative-control.log` |
 | `python -m alembic upgrade head` → `downgrade base` → `upgrade head` | 三次 `EXIT=0`，终态含 `gw_usage_daily` | `docs/checks/migration.log` |
 | `python scripts/ac_probe.py` | `rows=18 failures=0` | `docs/checks/ac-status.log` |
 
-集成用例每次自建一个临时库（`gw2119_verify_*` / `gw2119_acprobe_*`）并在结束时 `DROP DATABASE ... WITH (FORCE)`，
-不读写服务器上已有的任何库与表；Redis 只用 `gw:usage:` 前缀且用例前后各清一次。
+集成用例每次自建一个带随机后缀的临时库（`gw2119_verify_*` / `gw2119_acprobe_*` / `gw2119_clidemo_*`），
+结束时按这个名字精准删除：只对本进程连上的会话 `pg_terminate_backend`，再 `DROP DATABASE IF EXISTS "<名字>"`。
+语句**不带 `WITH (FORCE)`**——带 FORCE 会在还有别的连接时替我们把对方踢掉，容易误伤同实例上的其它库；
+不带 FORCE 时若有陌生连接连着它，删除会报错而不是越权。库名带随机后缀 + 精准匹配，保证了只动本进程自己建的库。
+服务器上已有的任何库与表一条都不读写；Redis 只用 `gw:usage:` 前缀且用例前后各清一次。
 
 ### 四条验收与用例对照
 

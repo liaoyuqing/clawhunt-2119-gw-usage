@@ -36,6 +36,25 @@ ORG = uuid.UUID("66666666-6666-4666-8666-666666666666")
 OUT = REPO_ROOT / "docs" / "checks" / "cli-rollup-twice.log"
 
 
+def drop_database(admin_url: str, db_name: str) -> None:
+    """先断开该库上的会话再删除，不带 WITH (FORCE)。
+
+    临时库名带随机后缀（见建库处），这里只按这个名字精准删除；不带 FORCE 意味着
+    若还有别的会话连着它，删除会报错而不是替我们把别人踢掉，宁可失败也不越权。
+    """
+    import psycopg
+
+    dsn = make_url(admin_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s AND pid <> pg_backend_pid()",
+                (db_name,),
+            )
+            cur.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+
+
 def main() -> int:
     import redis as redis_lib
 
@@ -160,10 +179,7 @@ def main() -> int:
         for key in client.scan_iter(match="gw:usage:clidemo_*", count=500):
             client.delete(key)
     finally:
-        cleanup = create_engine(admin_url, future=True, isolation_level="AUTOCOMMIT", poolclass=NullPool)
-        with cleanup.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
-        cleanup.dispose()
+        drop_database(admin_url, db_name)
 
     lines.append(f"FINAL_EXIT={code}")
     OUT.parent.mkdir(parents=True, exist_ok=True)

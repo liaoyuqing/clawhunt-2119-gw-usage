@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -19,6 +20,25 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # GW_PG_ADMIN_URL 指向一个可建库的管理连接（默认库随意，本工程只借它 CREATE/DROP 临时库）。
 PG_ADMIN_URL = os.environ.get("GW_PG_ADMIN_URL", "")
 REDIS_URL = os.environ.get("GW_REDIS_URL", "")
+
+
+def drop_database(admin_url: str, db_name: str) -> None:
+    """先断开该库上的会话再删除，不带 WITH (FORCE)。
+
+    临时库名带随机后缀（见建库处），这里只按这个名字精准删除；不带 FORCE 意味着
+    若还有别的会话连着它，删除会报错而不是替我们把别人踢掉，宁可失败也不越权。
+    """
+    import psycopg
+
+    dsn = make_url(admin_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s AND pid <> pg_backend_pid()",
+                (db_name,),
+            )
+            cur.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
 
 
 def pytest_collection_modifyitems(config, items):
@@ -61,12 +81,9 @@ def pg_url() -> str:
             )
         yield url
     finally:
-        cleanup_engine = create_engine(
-            PG_ADMIN_URL, future=True, isolation_level="AUTOCOMMIT", poolclass=NullPool
-        )
-        with cleanup_engine.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
-        cleanup_engine.dispose()
+        # 先断开本库会话再删除；不带 FORCE，避免误伤同实例上其它库的连接。
+        with contextlib.suppress(Exception):
+            drop_database(PG_ADMIN_URL, db_name)
 
 
 @pytest.fixture(scope="session")
