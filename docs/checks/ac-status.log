@@ -14,10 +14,9 @@ AC=AC2 | 状态项=边界输入5 huge_tokens_stay_integer | 期望值=9007199255
 AC=AC3 | 状态项=23:59 北京时间所属业务日 | 期望值=20260310 | 实测值=20260310 | 判定=PASS
 AC=AC3 | 状态项=00:01 北京时间所属业务日 | 期望值=20260311 | 实测值=20260311 | 判定=PASS
 AC=AC3 | 状态项=两个时刻是否同日 | 期望值=不同日 | 实测值=不同日 | 判定=PASS
-AC=AC4 | 状态项=逐字段比对差异数 | 期望值=0 | 实测值=0 | 判定=PASS
-AC=AC4 | 状态项=字段 tokens（Redis vs 日汇总） | 期望值=5500 | 实测值=5500 | 判定=PASS
-AC=AC4 | 状态项=字段 calls（Redis vs 日汇总） | 期望值=4 | 实测值=4 | 判定=PASS
-AC=AC4 | 状态项=字段 success_calls（Redis vs 日汇总） | 期望值=3 | 实测值=3 | 判定=PASS
-AC=AC4 | 状态项=字段 prompt_tokens（Redis vs 日汇总） | 期望值=4400 | 实测值=4400 | 判定=PASS
-AC=AC4 | 状态项=字段 completion_tokens（Redis vs 日汇总） | 期望值=1100 | 实测值=1100 | 判定=PASS
-AC=AC4 | 状态项=字段 estimated_calls（Redis vs 日汇总） | 期望值=2 | 实测值=2 | 判定=PASS
+AC=AC4 | 状态项=实时键个数（功能×日） | 期望值=1 | 实测值=1 | 判定=PASS
+AC=AC4 | 状态项=实时键字段集合 | 期望值=calls,tokens | 实测值=calls,tokens | 判定=PASS
+AC=AC4 | 状态项=日汇总明细行数（两个model_id） | 期望值=2 | 实测值=2 | 判定=PASS
+AC=AC4 | 状态项=聚合 calls 等式 SUM(calls) | 期望值=6 | 实测值=6 | 判定=PASS
+AC=AC4 | 状态项=聚合 tokens 等式 SUM(p+c) | 期望值=6460 | 实测值=6460 | 判定=PASS
+AC=AC4 | 状态项=逐功能比对差异数 | 期望值=0 | 实测值=0 | 判定=PASS

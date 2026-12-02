@@ -34,9 +34,10 @@ def record_call(
 ) -> GwCallLog:
     """调用完成后落一次流水，并同步递增 Redis 实时计数。
 
-    两处写入用同一份 CallOutcome 派生，字段语义不会漂移：Redis 的 calls/success_calls/
-    estimated_calls/tokens 与 gw_call_logs 的一行完全对应，日汇总再按同一规则重算，
-    于是「实时计数」与「日汇总」在同一批调用上必然同值（AC4）。
+    Redis 侧只递增工单规定的两个字段（tokens、calls），它按「功能 + 业务日」累计；
+    其余派生量（success_calls、estimated_calls、成本）不进 Redis，只在日汇总表里由账本重算。
+    两处写入由同一份 CallOutcome 派生，日汇总再按同一字段语义从 gw_call_logs 重算，
+    所以「日汇总按 feature_code 聚合」与「实时计数」必然同值（AC4 的等式）。
 
     顺序：先写库再刷 Redis。Redis 失败不回滚流水——流水是账本，实时计数是带 TTL 的加速视图，
     丢了可以由日汇总补齐；反过来则会丢账。对本单的验收路径没有影响，因为两者在同一函数里成对调用。
@@ -61,10 +62,8 @@ def record_call(
         outcome.occurred_at,
         UsageCounters(
             calls=1,
-            success_calls=1 if outcome.status == "succeeded" else 0,
             prompt_tokens=outcome.prompt_tokens,
             completion_tokens=outcome.completion_tokens,
-            estimated_calls=1 if outcome.usage_estimated else 0,
         ),
     )
     return log

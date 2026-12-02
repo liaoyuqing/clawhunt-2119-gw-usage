@@ -10,32 +10,24 @@ from app.config import BUSINESS_TZ, USAGE_KEY_TTL_SECONDS
 # 键名规则（工单原文）：gw:usage:{feature_code}:{yyyymmdd}
 KEY_PREFIX = "gw:usage"
 
-# 计数器字段名。
-# 工单原文要的是「tokens 与 calls 两个字段」，所以这个 hash 里必然有 tokens 与 calls 两个字段（见 FIELD_TOKENS）。
-# 但对账要能定位到「差在哪个 token 列 / 是不是估算调用」，因此同一 hash 里再挂三个明细列，
-# 它们与 tokens、calls 在同一事务式 pipeline 里一起递增，不会各自漂移。
+# 这个 hash 里只放工单规定的两个字段：tokens 与 calls。
+#
+# 粒度必须说清楚：key 里只有 feature_code 与业务日期，没有 org_id / model_id，
+# 所以它是「按功能 × 业务日」的粗粒度累计；(org_id, feature_code, model_id) 这个细粒度
+# 只存在于 gw_usage_daily 表。两种粒度不矛盾，因为日汇总按 feature_code 聚合后与它相等：
+#   SUM(gw_usage_daily.calls)                              == HGET key calls
+#   SUM(prompt_tokens + completion_tokens)                 == HGET key tokens
+# 其余派生量（success_calls / prompt_tokens / completion_tokens / estimated_calls / cost_fen）
+# 一律不进这个 key，只在日汇总表里由日汇总任务从 gw_call_logs 重算得出。
 FIELD_TOKENS = "tokens"
-FIELD_PROMPT_TOKENS = "prompt_tokens"
-FIELD_COMPLETION_TOKENS = "completion_tokens"
 FIELD_CALLS = "calls"
-FIELD_SUCCESS_CALLS = "success_calls"
-FIELD_ESTIMATED_CALLS = "estimated_calls"
 
-# 明细列：逐列参与「Redis vs 日汇总」比对。
-DETAIL_FIELDS = (
-    FIELD_CALLS,
-    FIELD_SUCCESS_CALLS,
-    FIELD_PROMPT_TOKENS,
-    FIELD_COMPLETION_TOKENS,
-    FIELD_ESTIMATED_CALLS,
-)
-
-# 对外承诺的字段集合：两个工单字段 + 三个明细列。
-FIELDS = (FIELD_TOKENS, *DETAIL_FIELDS)
+# 对外承诺的字段集合：恰好工单要求的两个。
+FIELDS = (FIELD_TOKENS, FIELD_CALLS)
 
 
 def business_date(occurred_at: datetime) -> str:
-    """把时间点换算成 Asia/Shanghai 的 yyyymmdd 字符串；naive 时间按 UTC 处理后再换算。"""
+    """把时间点换算成 Asia/Shanghai 的 yyyymmdd 字符串；naive 时间无法确定业务日期，直接拒绝。"""
     if occurred_at.tzinfo is None:
         raise ValueError("occurred_at 必须带时区，否则无法确定业务日期")
     return occurred_at.astimezone(BUSINESS_TZ).strftime("%Y%m%d")
@@ -47,24 +39,16 @@ def counters_key(feature_code: str, occurred_at: datetime) -> str:
 
 @dataclass(frozen=True)
 class UsageCounters:
-    """一次调用的计数增量（Redis 与日汇总共用同一套字段语义）。"""
+    """一次调用带来的两个计数增量：调用数 +1，token 数累加。"""
 
     calls: int = 1
-    success_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    estimated_calls: int = 0
 
     def as_hash(self) -> dict[str, int]:
         return {
-            # 工单要求的两个字段
             FIELD_TOKENS: self.prompt_tokens + self.completion_tokens,
             FIELD_CALLS: self.calls,
-            # 明细列：供逐列对账
-            FIELD_SUCCESS_CALLS: self.success_calls,
-            FIELD_PROMPT_TOKENS: self.prompt_tokens,
-            FIELD_COMPLETION_TOKENS: self.completion_tokens,
-            FIELD_ESTIMATED_CALLS: self.estimated_calls,
         }
 
 
@@ -90,7 +74,7 @@ def increment_usage_counters(
 
 
 def read_usage_counters(redis_client: Redis, feature_code: str, occurred_at: datetime) -> dict[str, int]:
-    """读回某个业务日期的实时计数；缺失字段按 0 补齐，便于与日汇总逐字段对账。"""
+    """读回某个业务日期的实时计数；两个字段缺失时按 0 补齐，便于与日汇总聚合值比对。"""
     raw = redis_client.hgetall(counters_key(feature_code, occurred_at))
     decoded = {
         (k.decode() if isinstance(k, bytes) else k): int(v)

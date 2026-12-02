@@ -20,7 +20,7 @@ app/
 ├─ billing/cost.py            成本整数计算（向上取整）
 ├─ metering/realtime.py       Redis 实时计数（key 规则、TTL、递增、读回）
 ├─ metering/record.py         调用完成后的一次写入：落流水 + 刷计数
-├─ metering/reconcile.py      Redis 计数与日汇总的逐字段比对
+├─ metering/reconcile.py      Redis 计数与日汇总按功能聚合后的等式比对
 ├─ models/                    gw_usage_daily / gw_call_logs / gw_models 三张表
 ├─ jobs/daily_rollup.py       日汇总任务（重算 + upsert + 陈旧粒度清理）
 ├─ cli.py                     `python -m app.cli rollup [--date YYYY-MM-DD]`
@@ -95,20 +95,24 @@ python -m alembic downgrade base
 
 ## 实时计数
 
-key 规则：`gw:usage:{feature_code}:{yyyymmdd}`（hash），字段：
+key 规则：`gw:usage:{feature_code}:{yyyymmdd}`（hash），**字段仅 `tokens`、`calls` 两个**（严格按工单）：
 
 | 字段 | 含义 |
 | --- | --- |
 | `tokens` | token 总数（prompt + completion） |
 | `calls` | 调用总数（含失败） |
-| `success_calls` | `status=succeeded` 的调用数 |
-| `prompt_tokens` / `completion_tokens` | token 按输入/输出拆开的明细 |
-| `estimated_calls` | `usage_estimated=true` 的调用数 |
 
-工单要求「tokens 与 calls 两个字段」，这两个字段就是 `tokens` 与 `calls`，都在同一个 hash 里，
-并且与明细列 `success_calls`/`prompt_tokens`/`completion_tokens`/`estimated_calls` 在同一次
-pipeline 里一起递增。明细列多余吗？不多：日汇总有十个列要逐列对账，只有合并值的话差异无法定位到
-「是失败调用数错了还是 token 错了」，所以对外承诺的两字段 + 三个明细列一起写，键名与 TTL 严格按工单执行。
+**粒度**：key 里没有 `org_id`、`model_id`，所以它是「功能 × 业务日」的粗粒度累计；
+细粒度（含 `org_id`、`model_id`）只存在于 `gw_usage_daily` 表。两种粒度不矛盾，因为按功能聚合后相等：
+
+```
+SUM(gw_usage_daily.calls)                    ==  HGET gw:usage:{feature}:{date}  calls
+SUM(prompt_tokens + completion_tokens)       ==  HGET gw:usage:{feature}:{date}  tokens
+```
+
+`success_calls` / `prompt_tokens` / `completion_tokens` / `estimated_calls` / `cost_fen` 这些派生量
+**一律不进实时键**，只在日汇总表里由日汇总任务从 `gw_call_logs` 重算（`estimated_calls` 即
+`usage.estimated=true` 的调用数）。这样实时键的键名与字段都严格等于工单要求，日汇总表承担全部细粒度信息。
 
 每次写入都重设 TTL 为 40 天（`USAGE_KEY_TTL_SECONDS`），`metrics` 侧不需要额外清理任务。
 
@@ -164,7 +168,7 @@ python scripts/ac_probe.py   # 四条验收的机器可读状态表，写 docs/c
 | AC1 日汇总连跑两次数值不变 | `tests/test_rollup_idempotent.py::test_ac1_rollup_twice_is_idempotent` 等 4 条 |
 | AC2 5 组边界输入整数分且向上取整正确 | `tests/test_cost.py::test_ac2_cost_boundary_cases`（5 组参数化） |
 | AC3 23:59 与 00:01 分属不同日期 | `tests/test_business_date.py::test_ac3_2359_and_0001_fall_on_different_days` 等 |
-| AC4 Redis 计数与日汇总一致 | `tests/test_realtime_consistency.py::test_ac4_realtime_counters_match_rollup_on_same_batch` |
+| AC4 Redis 计数与日汇总一致 | `tests/test_realtime_consistency.py::test_ac4_aggregated_rollup_equals_realtime_across_two_models`（同一功能两个 model_id，聚合等式 + 明细 2 行 + 实时键 1 个）等 6 条 |
 
 除 pytest 外还有两份「人看的」证据：`docs/checks/ac-status.log`（四条验收逐项的期望值 / 实测值 / 判定）
 与 `docs/checks/cli-rollup-twice.log`（真实 CLI 连跑两次的输出与落库结果）。
@@ -177,4 +181,3 @@ python scripts/ac_probe.py   # 四条验收的机器可读状态表，写 docs/c
 - 不做鉴权、不做 HTTP 接口：本单交付物是计量内核，网关进程内直接调用 `record_call` / `rollup_day`。
 - 不做历史数据回填：`gw_usage_daily` 从首次执行起累积，重算只针对指定业务日期。
 - 不做单价变更的历史版本：`gw_models` 存当前单价，改价后的历史重算会用新单价（上游单价表若有生效区间，汇总侧改一次查询即可）。
-

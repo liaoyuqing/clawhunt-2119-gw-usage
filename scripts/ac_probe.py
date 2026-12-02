@@ -192,37 +192,61 @@ def main() -> int:
                 "PASS" if business_date(late) != business_date(early) else "FAIL",
             )
 
-            diffs = diff_counters(
-                session,
-                client,
-                day,
-                ["probe2119_chat"],
-                datetime(2026, 3, 10, 12, 0, tzinfo=SHANGHAI),
+            # AC4 等式：同一功能下两个 model_id 的调用 -> 日汇总按 feature_code 聚合 == Redis 两字段
+            model_b = GwModel(
+                org_id=ORG,
+                model_code="probe-2119-b",
+                prompt_fen_per_mtok=1_000,
+                completion_fen_per_mtok=2_000,
             )
-            emit("AC4", "逐字段比对差异数", 0, len(diffs), "PASS" if not diffs else "FAIL")
-            row = session.execute(
-                select(GwUsageDaily).where(GwUsageDaily.feature_code == "probe2119_chat")
-            ).scalar_one()
+            session.add(model_b)
+            session.flush()
+            extras = [
+                ("probe2119_chat", model_b.id, datetime(2026, 3, 10, 9, 30), 500, 100, "succeeded", False),
+                ("probe2119_chat", model_b.id, datetime(2026, 3, 10, 16, 45), 300, 60, "failed", True),
+            ]
+            for feature, mid, moment, p_tok, c_tok, status, estimated in extras:
+                record_call(
+                    session,
+                    client,
+                    CallOutcome(
+                        org_id=ORG,
+                        feature_code=feature,
+                        model_id=mid,
+                        occurred_at=moment.replace(tzinfo=SHANGHAI),
+                        prompt_tokens=p_tok,
+                        completion_tokens=c_tok,
+                        status=status,
+                        usage_estimated=estimated,
+                    ),
+                )
+            session.commit()
+            rollup_day(session, day)
+
+            moment = datetime(2026, 3, 10, 12, 0, tzinfo=SHANGHAI)
             from app.metering.realtime import read_usage_counters
 
-            counters = read_usage_counters(
-                client, "probe2119_chat", datetime(2026, 3, 10, 12, 0, tzinfo=SHANGHAI)
-            )
-            for field, daily_value in (
-                ("tokens", row.prompt_tokens + row.completion_tokens),
-                ("calls", row.calls),
-                ("success_calls", row.success_calls),
-                ("prompt_tokens", row.prompt_tokens),
-                ("completion_tokens", row.completion_tokens),
-                ("estimated_calls", row.estimated_calls),
-            ):
-                emit(
-                    "AC4",
-                    f"字段 {field}（Redis vs 日汇总）",
-                    daily_value,
-                    counters[field],
-                    "PASS" if counters[field] == daily_value else "FAIL",
+            keys = [k.decode() for k in client.scan_iter(match="gw:usage:probe2119_chat:*")]
+            emit("AC4", "实时键个数（功能×日）", 1, len(keys), "PASS" if len(keys) == 1 else "FAIL")
+            raw_fields = sorted(f.decode() for f in client.hgetall(keys[0])) if keys else []
+            emit("AC4", "实时键字段集合", "calls,tokens", ",".join(raw_fields), "PASS" if raw_fields == ["calls", "tokens"] else "FAIL")
+
+            detail_rows = session.execute(
+                select(GwUsageDaily).where(
+                    GwUsageDaily.usage_date == day,
+                    GwUsageDaily.feature_code == "probe2119_chat",
+                    GwUsageDaily.deleted_at.is_(None),
                 )
+            ).scalars().all()
+            emit("AC4", "日汇总明细行数（两个model_id）", 2, len(detail_rows), "PASS" if len(detail_rows) == 2 else "FAIL")
+
+            agg_calls = sum(r.calls for r in detail_rows)
+            agg_tokens = sum(r.prompt_tokens + r.completion_tokens for r in detail_rows)
+            counters = read_usage_counters(client, "probe2119_chat", moment)
+            emit("AC4", "聚合 calls 等式 SUM(calls)", agg_calls, counters["calls"], "PASS" if counters["calls"] == agg_calls else "FAIL")
+            emit("AC4", "聚合 tokens 等式 SUM(p+c)", agg_tokens, counters["tokens"], "PASS" if counters["tokens"] == agg_tokens else "FAIL")
+            diffs = diff_counters(session, client, day, ["probe2119_chat"], moment)
+            emit("AC4", "逐功能比对差异数", 0, len(diffs), "PASS" if not diffs else "FAIL")
     finally:
         for key in client.scan_iter(match="gw:usage:probe2119_*", count=500):
             client.delete(key)

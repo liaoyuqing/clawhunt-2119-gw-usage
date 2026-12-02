@@ -7,19 +7,13 @@ from redis import Redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.metering.realtime import (
-    DETAIL_FIELDS,
-    FIELD_COMPLETION_TOKENS,
-    FIELD_PROMPT_TOKENS,
-    FIELD_TOKENS,
-    read_usage_counters,
-)
+from app.metering.realtime import FIELD_CALLS, FIELD_TOKENS, read_usage_counters
 from app.models.gw_usage_daily import GwUsageDaily
 
 
 @dataclass(frozen=True)
 class CounterDiff:
-    """一处不一致：某个功能在某天的某个字段，Redis 与日汇总对不上。"""
+    """一处不一致：某个功能在某天的某个字段，Redis 与日汇总聚合值对不上。"""
 
     feature_code: str
     field: str
@@ -28,15 +22,17 @@ class CounterDiff:
 
 
 def rollup_totals_by_feature(session: Session, usage_date: date, feature_codes: list[str]) -> dict[str, dict[str, int]]:
-    """把日汇总按功能码合并成与 Redis 同构的字段表，便于逐字段比对。"""
+    """把 gw_usage_daily 的细粒度行按 feature_code 聚合，得到与 Redis 同构的两个字段。
+
+    这是 AC4 的核心：Redis 键是「功能 × 日」的粗粒度，日汇总表是 (日, 组织, 功能, 模型) 的细粒度，
+    把后者按 feature_code 求和后，SUM(calls) 与 SUM(prompt_tokens + completion_tokens) 就等于 Redis 的
+    calls / tokens。聚合必须在这里显式做，否则多模型场景下会拿单行去比总数而错。
+    """
     stmt = (
         select(
             GwUsageDaily.feature_code,
             func.coalesce(func.sum(GwUsageDaily.calls), 0),
-            func.coalesce(func.sum(GwUsageDaily.success_calls), 0),
-            func.coalesce(func.sum(GwUsageDaily.prompt_tokens), 0),
-            func.coalesce(func.sum(GwUsageDaily.completion_tokens), 0),
-            func.coalesce(func.sum(GwUsageDaily.estimated_calls), 0),
+            func.coalesce(func.sum(GwUsageDaily.prompt_tokens + GwUsageDaily.completion_tokens), 0),
         )
         .where(
             GwUsageDaily.usage_date == usage_date,
@@ -46,14 +42,8 @@ def rollup_totals_by_feature(session: Session, usage_date: date, feature_codes: 
         .group_by(GwUsageDaily.feature_code)
     )
     out: dict[str, dict[str, int]] = {}
-    for code, calls, success, prompt, completion, estimated in session.execute(stmt):
-        out[code] = {
-            "calls": int(calls),
-            "success_calls": int(success),
-            "prompt_tokens": int(prompt),
-            "completion_tokens": int(completion),
-            "estimated_calls": int(estimated),
-        }
+    for code, calls, tokens in session.execute(stmt):
+        out[code] = {FIELD_CALLS: int(calls), FIELD_TOKENS: int(tokens)}
     return out
 
 
@@ -64,7 +54,7 @@ def diff_counters(
     feature_codes: list[str],
     any_moment: datetime,
 ) -> list[CounterDiff]:
-    """逐功能码逐字段比对；返回空列表表示完全一致。
+    """逐功能码比对 calls 与 tokens 两个字段；返回空列表表示聚合等式完全成立。
 
     any_moment 只用来拼出同一天的 Redis key（key 里只有 yyyymmdd，时刻不影响 key）。
     """
@@ -72,11 +62,8 @@ def diff_counters(
     diffs: list[CounterDiff] = []
     for code in feature_codes:
         realtime = read_usage_counters(redis_client, code, any_moment)
-        daily = rollup.get(code, {field: 0 for field in DETAIL_FIELDS})
-        # tokens 是对外承诺的合并字段，在日汇总侧由两个 token 列相加得到。
-        daily = dict(daily)
-        daily[FIELD_TOKENS] = daily[FIELD_PROMPT_TOKENS] + daily[FIELD_COMPLETION_TOKENS]
-        for field in (*DETAIL_FIELDS, FIELD_TOKENS):
+        daily = rollup.get(code, {FIELD_CALLS: 0, FIELD_TOKENS: 0})
+        for field in (FIELD_CALLS, FIELD_TOKENS):
             if realtime[field] != daily[field]:
                 diffs.append(
                     CounterDiff(
@@ -87,3 +74,18 @@ def diff_counters(
                     )
                 )
     return diffs
+
+
+def aggregate_equals_realtime(
+    session: Session,
+    redis_client: Redis,
+    usage_date: date,
+    feature_code: str,
+    any_moment: datetime,
+) -> tuple[bool, dict[str, int], dict[str, int]]:
+    """显式给出 AC4 的等式两侧，便于日志/正文直接引用：返回 (是否相等, 聚合值, 实时值)。"""
+    rollup = rollup_totals_by_feature(session, usage_date, [feature_code]).get(
+        feature_code, {FIELD_CALLS: 0, FIELD_TOKENS: 0}
+    )
+    realtime = read_usage_counters(redis_client, feature_code, any_moment)
+    return (rollup == realtime, rollup, realtime)

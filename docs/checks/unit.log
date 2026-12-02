@@ -1,8 +1,8 @@
 # 单元测试（不需要中间件）
 # command: python -m pytest tests -p no:cacheprovider -p no:asyncio -q -m unit
-# generated_at_utc: 2026-12-02T14:21:11+00:00
+# generated_at_utc: 2026-12-02T15:19:32+00:00
 
 ..............................                                           [100%]
-30 passed, 18 deselected in 1.02s
+30 passed, 19 deselected in 0.50s
 
 EXIT=0

@@ -1,8 +1,8 @@
 # 集成测试（PostgreSQL 16 + Redis）
 # command: python -m pytest tests -p no:cacheprovider -p no:asyncio -q -m integration
-# generated_at_utc: 2026-12-02T14:21:40+00:00
+# generated_at_utc: 2026-12-02T15:19:55+00:00
 
 ......                                                                   [100%]
-6 passed, 42 deselected in 23.94s
+6 passed, 43 deselected in 19.55s
 
 EXIT=0
