@@ -1,8 +1,8 @@
 # 反向对照：故意让错误实现失败
 # command: python -m pytest tests -p no:cacheprovider -p no:asyncio -q -m unit tests/test_negative_control.py
-# generated_at_utc: 2026-12-02T19:34:28+00:00
+# generated_at_utc: 2026-12-02T20:06:08+00:00
 
 .......                                                                  [100%]
-7 passed in 0.46s
+7 passed in 0.38s
 
 EXIT=0
