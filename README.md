@@ -41,6 +41,31 @@ python -m pip install -r requirements.txt
 依赖只有四个运行时库（SQLAlchemy / alembic / psycopg / redis）和一个测试库（pytest）。
 没有第三方 AI SDK，没有任何会把调用数据发到境外的依赖。
 
+## 实测环境与本地复现
+
+本仓库的 `docs/checks/*.log` 是在下列环境里真实跑出来的，不是手工誊写：
+
+| 组件 | 实测版本 |
+| --- | --- |
+| Python | 3.11.9 |
+| SQLAlchemy / Alembic | 2.0.36 / 1.14.0 |
+| psycopg / redis-py / pytest | 3.2.3 / 8.1.0 / 8.3.4 |
+| PostgreSQL | 16.16（Linux x86_64） |
+| Redis | 7.2.14 |
+
+单元用例（`-m unit`）不需要任何中间件，装完依赖即可跑。集成用例、`scripts/ac_probe.py`、
+`scripts/cli_demo.py` **必须**有一个 PostgreSQL 16 与一个 Redis 7，并导出 `GW_PG_ADMIN_URL`
+与 `GW_REDIS_URL`；这两个变量缺失时集成用例自动 skip，日志里也就不会有 AC1/AC4 的实测行。
+
+本地复现步骤：
+
+1. 备好一个 PostgreSQL 16 与一个 Redis 7（本机、容器或内网实例均可；容器可用官方镜像 `postgres:16` / `redis:7`）。
+2. 导出 `GW_PG_ADMIN_URL`（一个可建库的管理连接）与 `GW_REDIS_URL`，形态见「环境变量」一节。
+3. `python -m pip install -r requirements.txt`。
+4. `python scripts/verify.py && python scripts/ac_probe.py && python scripts/cli_demo.py`。
+
+三个脚本输出里不含口令、主机与账号，日志可直接随仓库公开。
+
 ## 环境变量
 
 配置与口令一律从环境变量读取，仓库里没有任何连接串或凭据。
@@ -152,7 +177,7 @@ python scripts/ac_probe.py   # 四条验收的机器可读状态表，写 docs/c
 | 命令 | 预期 | 实测日志 |
 | --- | --- | --- |
 | `python -m pytest tests -q -m unit` | `31 passed, 19 deselected` | `docs/checks/unit.log` |
-| `python -m pytest tests -q -m integration` | `6 passed, 43 deselected` | `docs/checks/integration.log` |
+| `python -m pytest tests -q -m integration` | `6 passed, 44 deselected` | `docs/checks/integration.log` |
 | `python -m pytest tests -q` | `50 passed` | `docs/checks/full.log` |
 | `python -m pytest tests -q -m unit tests/test_negative_control.py` | `7 passed` | `docs/checks/negative-control.log` |
 | `python -m alembic upgrade head` → `downgrade base` → `upgrade head` | 三次 `EXIT=0`，终态含 `gw_usage_daily` | `docs/checks/migration.log` |
