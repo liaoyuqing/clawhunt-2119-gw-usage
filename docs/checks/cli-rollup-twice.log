@@ -1,0 +1,27 @@
+# CLI 连跑两次日汇总（真实命令，真实数据库）
+
+## alembic upgrade head
+
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_gw_usage_daily, gw_usage_daily: daily usage rollup table
+EXIT=0
+
+## run 1: python -m app.cli rollup --date 2026-03-10
+
+{"usage_date": "2026-03-10", "rows": 2, "responsive_calls": 3, "upserted": 2, "deleted_stale": 0}
+EXIT=0
+
+## run 2: python -m app.cli rollup --date 2026-03-10
+
+{"usage_date": "2026-03-10", "rows": 2, "responsive_calls": 3, "upserted": 2, "deleted_stale": 0}
+EXIT=0
+
+## gw_usage_daily after run 2
+
+feature_code | calls | success_calls | prompt_tokens | completion_tokens | estimated_calls | cost_fen
+clidemo_chat | 2 | 1 | 2400 | 650 | 1 | 14
+clidemo_ocr | 1 | 1 | 700 | 120 | 0 | 4
+row_count=2
+
+FINAL_EXIT=0

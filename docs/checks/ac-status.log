@@ -1,0 +1,23 @@
+# 四条验收的机器可读状态表
+# 字段：AC | 状态项 | 期望值 | 实测值 | 判定
+# 生成方式：python scripts/ac_probe.py（真实连 PostgreSQL 16 与 Redis 后现算）
+
+AC=AC1 | 状态项=首次执行落库行数 | 期望值=1 | 实测值=1 | 判定=PASS
+AC=AC1 | 状态项=第二次执行后行数 | 期望值=1 | 实测值=1 | 判定=PASS
+AC=AC1 | 状态项=两次执行数值快照相同 | 期望值=same | 实测值=same | 判定=PASS
+AC=AC1 | 状态项=第二次执行清理的陈旧粒度 | 期望值=0 | 实测值=0 | 判定=PASS
+AC=AC2 | 状态项=边界输入1 tiny_tokens_rounds_up_to_one_fen | 期望值=1 | 实测值=1 (int) | 判定=PASS
+AC=AC2 | 状态项=边界输入2 exact_multiple_no_rounding | 期望值=800 | 实测值=800 (int) | 判定=PASS
+AC=AC2 | 状态项=边界输入3 just_over_a_whole_fen_rounds_up | 期望值=1501 | 实测值=1501 (int) | 判定=PASS
+AC=AC2 | 状态项=边界输入4 zero_tokens_cost_zero | 期望值=0 | 实测值=0 (int) | 判定=PASS
+AC=AC2 | 状态项=边界输入5 huge_tokens_stay_integer | 期望值=9007199255 | 实测值=9007199255 (int) | 判定=PASS
+AC=AC3 | 状态项=23:59 北京时间所属业务日 | 期望值=20260310 | 实测值=20260310 | 判定=PASS
+AC=AC3 | 状态项=00:01 北京时间所属业务日 | 期望值=20260311 | 实测值=20260311 | 判定=PASS
+AC=AC3 | 状态项=两个时刻是否同日 | 期望值=不同日 | 实测值=不同日 | 判定=PASS
+AC=AC4 | 状态项=逐字段比对差异数 | 期望值=0 | 实测值=0 | 判定=PASS
+AC=AC4 | 状态项=字段 tokens（Redis vs 日汇总） | 期望值=5500 | 实测值=5500 | 判定=PASS
+AC=AC4 | 状态项=字段 calls（Redis vs 日汇总） | 期望值=4 | 实测值=4 | 判定=PASS
+AC=AC4 | 状态项=字段 success_calls（Redis vs 日汇总） | 期望值=3 | 实测值=3 | 判定=PASS
+AC=AC4 | 状态项=字段 prompt_tokens（Redis vs 日汇总） | 期望值=4400 | 实测值=4400 | 判定=PASS
+AC=AC4 | 状态项=字段 completion_tokens（Redis vs 日汇总） | 期望值=1100 | 实测值=1100 | 判定=PASS
+AC=AC4 | 状态项=字段 estimated_calls（Redis vs 日汇总） | 期望值=2 | 实测值=2 | 判定=PASS

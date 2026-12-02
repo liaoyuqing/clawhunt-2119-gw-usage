@@ -1,0 +1,27 @@
+# Alembic 迁移往返（新建空库）
+## upgrade: python -m alembic upgrade head
+
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_gw_usage_daily, gw_usage_daily: daily usage rollup table
+EXIT=0
+
+## downgrade: python -m alembic downgrade base
+
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade 0001_gw_usage_daily -> , gw_usage_daily: daily usage rollup table
+EXIT=0
+
+## upgrade-again: python -m alembic upgrade head
+
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_gw_usage_daily, gw_usage_daily: daily usage rollup table
+EXIT=0
+
+## tables-after-final-upgrade
+
+alembic_version,gw_call_logs,gw_models,gw_usage_daily
+EXIT=0
+
