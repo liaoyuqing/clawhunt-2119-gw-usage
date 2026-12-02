@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.billing.cost import TokenPrice, cost_fen_for_tokens
-from app.config import BUSINESS_TZ, ROLLUP_ACTOR
+from app.config import BUSINESS_TZ, ROLLUP_ACTOR, _env_int
 from app.models.gw_call_log import GwCallLog
 from app.models.gw_model import GwModel
 from app.models.gw_usage_daily import GwUsageDaily
@@ -100,7 +100,8 @@ class PriceBook:
         return price
 
 
-LOG_BATCH_SIZE = 2000
+# 每批从库里取多少条流水；默认 2000，可由 GW_LOG_BATCH_SIZE 覆盖（大库可调大，小内存环境可调小）。
+LOG_BATCH_SIZE = _env_int("GW_LOG_BATCH_SIZE", 2000)
 
 
 def _log_query(usage_date: date, after_id=None, limit: int | None = None):
@@ -226,12 +227,16 @@ def upsert_totals(
             "cost_fen": stmt.excluded.cost_fen,
             "site_id": stmt.excluded.site_id,
             "created_by": stmt.excluded.created_by,
+            # 这条是唯一键会撞上软删行的唯一情形：重算同一维度时把软删标记解除，
+            # 让「重算」= 恢复该行而不是插入第二行（否则会触发唯一键冲突）。
+            "deleted_at": None,
         },
     )
     session.execute(stmt)
 
     # 尾部清理：本日存在但本次结果集里已没有的粒度，说明流水被修正/软删了。
-    # 逐维度 NOT IN 会出现「org 匹配但 feature 不匹配」的误删，故用整行值列表做定位。
+    # 安全边界：只清理本任务（ROLLUP_ACTOR）自己写下的行，绝不碰别的写入方或软删行，
+    # 避免「重算任务」变成对全表的破坏性 DELETE。
     keep = {(d.org_id, d.feature_code, d.model_id) for d in totals}
     existing = session.execute(
         select(
@@ -242,6 +247,7 @@ def upsert_totals(
         ).where(
             GwUsageDaily.usage_date == usage_date,
             GwUsageDaily.deleted_at.is_(None),
+            GwUsageDaily.created_by == ROLLUP_ACTOR,
         )
     ).all()
     stale_ids = [
